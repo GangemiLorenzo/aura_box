@@ -9,13 +9,18 @@ import 'package:flutter/painting.dart';
 /// different for each spot and fully determined by the spot index and the
 /// [seed], so the same configuration always produces the same motion.
 @immutable
-class AuraDrift {
+class AuraDrift with Diagnosticable {
   /// Creates a drift.
   const AuraDrift({
     this.amplitude = 0.2,
     this.period = const Duration(seconds: 12),
     this.seed = 0,
-  }) : assert(amplitude >= 0, 'The amplitude must not be negative');
+    this.maxFrameRate,
+  }) : assert(amplitude >= 0, 'The amplitude must not be negative'),
+       assert(
+         maxFrameRate == null || maxFrameRate > 0,
+         'The frame rate must be positive',
+       );
 
   /// How far a spot moves away from its alignment, in alignment units.
   ///
@@ -31,15 +36,25 @@ class AuraDrift {
   /// Selects a different set of paths. Any integer is valid.
   final int seed;
 
+  /// The highest number of times per second the aura is repainted while it
+  /// moves. The display rate when `null`.
+  ///
+  /// The movement is slow, so `30` usually looks the same as the display rate
+  /// and saves battery, above all on 90 and 120 Hz displays.
+  final double? maxFrameRate;
+
+  /// Whether this drift never moves a spot.
+  @internal
+  bool get isStill => amplitude == 0 || period <= Duration.zero;
+
   /// The displacement of the spot at [index] after [elapsed] time.
   ///
   /// The result is in alignment units. Add it to the alignment of the spot.
   Alignment offsetAt(int index, Duration elapsed) {
-    final micros = period.inMicroseconds;
-    if (amplitude == 0 || micros <= 0) {
+    if (isStill) {
       return Alignment.center;
     }
-    final turns = elapsed.inMicroseconds / micros;
+    final turns = elapsed.inMicroseconds / period.inMicroseconds;
     final angle = 2 * math.pi * turns;
     final phaseX = _unit(index, 0) * 2 * math.pi;
     final phaseY = _unit(index, 1) * 2 * math.pi;
@@ -53,8 +68,10 @@ class AuraDrift {
 
   /// A repeatable pseudo-random value in `0.0..1.0`.
   double _unit(int index, int channel) {
+    // A large seed, such as a timestamp, would swallow the index and the
+    // channel. A prime keeps round numbers apart.
     final x =
-        math.sin(index * 12.9898 + channel * 78.233 + seed * 37.719) *
+        math.sin(index * 12.9898 + channel * 78.233 + seed % 9973 * 37.719) *
         43758.5453;
     return x - x.floorToDouble();
   }
@@ -67,13 +84,20 @@ class AuraDrift {
     return other is AuraDrift &&
         other.amplitude == amplitude &&
         other.period == period &&
-        other.seed == seed;
+        other.seed == seed &&
+        other.maxFrameRate == maxFrameRate;
   }
 
   @override
-  int get hashCode => Object.hash(amplitude, period, seed);
+  int get hashCode => Object.hash(amplitude, period, seed, maxFrameRate);
 
   @override
-  String toString() =>
-      'AuraDrift(amplitude: $amplitude, period: $period, seed: $seed)';
+  void debugFillProperties(DiagnosticPropertiesBuilder properties) {
+    super.debugFillProperties(properties);
+    properties
+      ..add(DoubleProperty('amplitude', amplitude))
+      ..add(DiagnosticsProperty<Duration>('period', period))
+      ..add(IntProperty('seed', seed, defaultValue: 0))
+      ..add(DoubleProperty('maxFrameRate', maxFrameRate, defaultValue: null));
+  }
 }

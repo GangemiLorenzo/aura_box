@@ -1,9 +1,9 @@
+import 'package:aura_box/src/aura_color_mixing.dart';
 import 'package:aura_box/src/aura_drift.dart';
 import 'package:aura_box/src/aura_spot.dart';
+import 'package:aura_box/src/aura_surface.dart';
 import 'package:aura_box/src/rendering/aura_program.dart';
-import 'package:aura_box/src/rendering/aura_renderer.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 /// A box that paints an aura, a list of blurred [AuraSpot]s, behind its
@@ -17,14 +17,14 @@ import 'package:flutter/widgets.dart';
 ///       radius: 100,
 ///       alignment: Alignment.center,
 ///       blurRadius: 5,
-///       stops: [0.0, 0.5],
+///       fadeEnd: 0.5,
 ///     ),
 ///     AuraSpot(
 ///       color: Color(0xFFF44336),
 ///       radius: 150,
 ///       alignment: Alignment.bottomRight,
 ///       blurRadius: 10,
-///       stops: [0.0, 0.7],
+///       fadeEnd: 0.7,
 ///     ),
 ///   ],
 ///   decoration: BoxDecoration(
@@ -37,23 +37,35 @@ import 'package:flutter/widgets.dart';
 /// The box takes the size of its [child]. Without a child it expands to fill
 /// its parent, like a `Container`.
 ///
-/// The spots are painted by a fragment shader in a single pass. The shader
-/// loads asynchronously the first time an aura is painted, and until then the
-/// spots are painted as plain gradients. Call [precache] before `runApp` to
-/// skip that first fallback frame.
+/// With a [decoration], the decoration decides which taps the box catches, so
+/// a tap outside a rounded corner goes through. Without one, the box catches
+/// every tap inside it, unless the [spots] are empty.
+///
+/// The spots are painted by a fragment shader, in one pass for every eight
+/// spots. After the first eight, a change of [AuraSpot.blend] also starts a new
+/// pass.
+///
+/// The shader loads asynchronously the first time an aura is painted, and
+/// until then the spots are painted as plain gradients. Call [precache] before
+/// `runApp` to skip that first fallback frame.
 ///
 /// See also:
 ///
 ///  * `AnimatedAuraBox`, which animates changes of its spots.
 ///  * `AuraDecoration`, to paint an aura wherever a `Decoration` is accepted.
-class AuraBox extends StatefulWidget {
+class AuraBox extends StatelessWidget {
   /// Creates a box that paints [spots] behind its [child].
   const AuraBox({
     required this.spots,
     this.child,
     this.decoration,
+    this.clipBehavior = Clip.none,
+    this.colorMixing = AuraColorMixing.srgb,
     this.grain = 0,
+    this.animateGrain = false,
     this.drift,
+    this.driftClock,
+    this.cache = false,
     super.key,
   }) : assert(grain >= 0 && grain <= 1, 'The grain must be between 0 and 1');
 
@@ -63,12 +75,35 @@ class AuraBox extends StatefulWidget {
   /// The content painted on top of the spots.
   final Widget? child;
 
-  /// The decoration painted behind the spots.
+  /// The decoration of the box, with its border painted over the spots.
   ///
-  /// A `borderRadius` or a [BoxShape.circle] shape also cuts the spots, so
-  /// they never paint outside the shape. A border insets the spots and the
-  /// [child], like in a `Container`.
-  final BoxDecoration? decoration;
+  /// From back to front the box paints the background of the decoration, the
+  /// spots, the border and the [child]. The spots fill the whole box, and they
+  /// are cut to its outer shape, so they show under a translucent border, like
+  /// the color of a [BoxDecoration]. The border insets only the child, like in
+  /// a `Container`.
+  ///
+  /// This works with a [BoxDecoration], a [ShapeDecoration] and an
+  /// `AuraDecoration`. Any other type, also a subclass of these, is painted
+  /// behind the spots as a whole. The spots then fill the box inside its
+  /// [Decoration.padding], without being cut.
+  final Decoration? decoration;
+
+  /// How to clip the [child] to the shape of the [decoration], inside its
+  /// border.
+  ///
+  /// The spots are always cut to the shape. The child is not, like in a
+  /// `Container`, because a clip has a cost.
+  ///
+  /// The clip of a [ShapeBorder] is its [ShapeBorder.getInnerPath]. For some
+  /// shapes, such as [ContinuousRectangleBorder], [BeveledRectangleBorder] and
+  /// [StarBorder], it is not exactly the inner edge of the border they paint.
+  /// With a thick border, the child can then cover a part of the border or
+  /// leave a gap.
+  final Clip clipBehavior;
+
+  /// The color space in which the [spots] are mixed.
+  final AuraColorMixing colorMixing;
 
   /// The strength of the film grain over the spots, from `0.0` (none) to
   /// `1.0`.
@@ -77,158 +112,114 @@ class AuraBox extends StatefulWidget {
   /// is loading.
   final double grain;
 
+  /// Whether the [grain] changes about 12 times per second, like in a
+  /// film.
+  ///
+  /// It stops when the platform asks to reduce motion, like the [drift].
+  /// Nothing moves without the fragment shader.
+  final bool animateGrain;
+
   /// A continuous movement of the spots. No movement when `null`.
   ///
-  /// The movement stops when the platform asks to reduce animations, see
-  /// [MediaQueryData.disableAnimations].
+  /// The movement eases in when a drift is added later, and eases out when it
+  /// is removed. A new period goes on from the same point of the path. A new
+  /// amplitude or seed applies at once.
+  ///
+  /// The spots ease back to their place when the platform asks to reduce
+  /// motion, see [MediaQueryData.disableAnimations] and the Reduce Motion
+  /// setting of iOS.
+  ///
+  /// After a pause, such as a disabled [TickerMode] or an app in the
+  /// background, the movement goes on from where it was.
+  ///
+  /// The box does not know whether it is visible. Inside a scroll view that
+  /// keeps all its children, such as a [SingleChildScrollView], it keeps
+  /// moving after it is scrolled away. Use a [ListView], or a [TickerMode] to
+  /// stop it.
   final AuraDrift? drift;
+
+  /// The time of the [drift], in place of the clock of the box.
+  ///
+  /// Use it to pause the drift, or to tie it to a scroll position, to audio or
+  /// to the pointer. The spots move when the value changes, and
+  /// [AuraDrift.maxFrameRate] has no effect on it. It is ignored without a
+  /// [drift], and the spots stay still when the platform asks to reduce
+  /// motion.
+  final ValueListenable<Duration>? driftClock;
+
+  /// Whether to paint a still aura once to an image, and reuse it.
+  ///
+  /// Without it, the shader runs again on every frame in which something on
+  /// the screen changes. Turn it on for a large still aura behind content that
+  /// moves, such as a list.
+  ///
+  /// The image needs memory: at least four bytes for each device pixel that
+  /// the spots can reach, about 10 MB for a full phone screen. It is made
+  /// again when the aura or the size of the box changes, so do not use it in a
+  /// box that is resized on every frame. It has no effect while the aura
+  /// moves.
+  final bool cache;
 
   /// Loads the aura fragment shader ahead of time.
   ///
   /// Optional. Await it before `runApp` to make the very first frame use the
   /// shader instead of the gradient fallback. Never throws.
-  static Future<void> precache() => AuraProgram.instance.ensureLoaded();
-
-  @override
-  State<AuraBox> createState() => _AuraBoxState();
-}
-
-class _AuraBoxState extends State<AuraBox> with SingleTickerProviderStateMixin {
-  final AuraRenderer _renderer = AuraRenderer();
-  final ValueNotifier<Duration> _elapsed = ValueNotifier(Duration.zero);
-  Ticker? _ticker;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _updateTicker();
-  }
-
-  @override
-  void didUpdateWidget(AuraBox oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _updateTicker();
-  }
-
-  bool get _drifting =>
-      widget.drift != null &&
-      !(MediaQuery.maybeDisableAnimationsOf(context) ?? false);
-
-  void _updateTicker() {
-    if (_drifting) {
-      final ticker = _ticker ??= createTicker(
-        (elapsed) => _elapsed.value = elapsed,
-      );
-      if (!ticker.isActive) {
-        ticker.start();
-      }
-    } else {
-      _ticker?.stop();
-    }
-  }
-
-  @override
-  void dispose() {
-    _ticker?.dispose();
-    _elapsed.dispose();
-    _renderer.dispose();
-    super.dispose();
-  }
+  ///
+  /// When the shader could not be loaded, call it again to retry.
+  static Future<void> precache() =>
+      AuraProgram.instance.ensureLoaded(retry: true);
 
   @override
   Widget build(BuildContext context) {
-    final decoration = widget.decoration;
-    final textDirection = Directionality.maybeOf(context);
-    final devicePixelRatio = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1;
+    return AuraSurface(
+      box: this,
+      spots: kAlwaysCompleteAnimation.drive(ConstantTween(spots)),
+      grain: kAlwaysCompleteAnimation.drive(ConstantTween(grain)),
+    );
+  }
 
-    Widget result = Stack(
-      // A non-directional alignment: no Directionality ancestor needed.
-      alignment: Alignment.topLeft,
-      fit: StackFit.passthrough,
-      children: [
-        Positioned.fill(
-          child: RepaintBoundary(
-            child: CustomPaint(
-              painter: _AuraPainter(
-                renderer: _renderer,
-                spots: widget.spots,
-                shape: decoration?.shape ?? BoxShape.rectangle,
-                borderRadius: decoration?.borderRadius,
-                grain: widget.grain,
-                devicePixelRatio: devicePixelRatio,
-                textDirection: textDirection,
-                drift: _drifting ? widget.drift : null,
-                elapsed: _elapsed,
-              ),
-            ),
-          ),
+  @override
+  void debugFillProperties(DiagnosticPropertiesBuilder properties) {
+    super.debugFillProperties(properties);
+    properties
+      ..add(IterableProperty<AuraSpot>('spots', spots))
+      ..add(
+        DiagnosticsProperty<Decoration>(
+          'decoration',
+          decoration,
+          defaultValue: null,
         ),
-        widget.child ??
-            LimitedBox(
-              maxWidth: 0,
-              maxHeight: 0,
-              child: ConstrainedBox(constraints: const BoxConstraints.expand()),
-            ),
-      ],
-    );
-
-    if (decoration != null) {
-      result = DecoratedBox(
-        decoration: decoration,
-        child: Padding(padding: decoration.padding, child: result),
-      );
-    }
-    return result;
-  }
-}
-
-class _AuraPainter extends CustomPainter {
-  _AuraPainter({
-    required this.renderer,
-    required this.spots,
-    required this.shape,
-    required this.borderRadius,
-    required this.grain,
-    required this.devicePixelRatio,
-    required this.textDirection,
-    required this.drift,
-    required this.elapsed,
-  }) : super(repaint: Listenable.merge([elapsed, AuraProgram.instance]));
-
-  final AuraRenderer renderer;
-  final List<AuraSpot> spots;
-  final BoxShape shape;
-  final BorderRadiusGeometry? borderRadius;
-  final double grain;
-  final double devicePixelRatio;
-  final TextDirection? textDirection;
-  final AuraDrift? drift;
-  final ValueListenable<Duration> elapsed;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    renderer.paint(
-      canvas,
-      Offset.zero & size,
-      spots: spots,
-      shape: shape,
-      borderRadius: borderRadius,
-      grain: grain,
-      devicePixelRatio: devicePixelRatio,
-      textDirection: textDirection,
-      drift: drift,
-      elapsed: elapsed.value,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_AuraPainter oldDelegate) {
-    return !listEquals(oldDelegate.spots, spots) ||
-        oldDelegate.shape != shape ||
-        oldDelegate.borderRadius != borderRadius ||
-        oldDelegate.grain != grain ||
-        oldDelegate.devicePixelRatio != devicePixelRatio ||
-        oldDelegate.textDirection != textDirection ||
-        oldDelegate.drift != drift;
+      )
+      ..add(
+        EnumProperty<Clip>(
+          'clipBehavior',
+          clipBehavior,
+          defaultValue: Clip.none,
+        ),
+      )
+      ..add(
+        EnumProperty<AuraColorMixing>(
+          'colorMixing',
+          colorMixing,
+          defaultValue: AuraColorMixing.srgb,
+        ),
+      )
+      ..add(DoubleProperty('grain', grain, defaultValue: 0.0))
+      ..add(
+        FlagProperty(
+          'animateGrain',
+          value: animateGrain,
+          ifTrue: 'animated grain',
+        ),
+      )
+      ..add(DiagnosticsProperty<AuraDrift>('drift', drift, defaultValue: null))
+      ..add(
+        DiagnosticsProperty<ValueListenable<Duration>>(
+          'driftClock',
+          driftClock,
+          defaultValue: null,
+        ),
+      )
+      ..add(FlagProperty('cache', value: cache, ifTrue: 'cached'));
   }
 }
