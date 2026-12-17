@@ -1,11 +1,17 @@
-name: Pub Publish Workflow
+name: Publish to pub.dev
 
+# Publishing uses a short-lived GitHub OIDC token, so there is no secret to
+# store. It must be enabled once on https://pub.dev/packages/aura_box/admin with
+# the repository GangemiLorenzo/aura_box and the tag pattern v{{version}}.
+# The tag must match the version in pubspec.yaml, for example v2.0.0.
+# pub.dev only accepts runs that were started by a tag push.
 on:
-  workflow_dispatch:
   push:
     tags:
-      - "v*.*.*"
+      - "v[0-9]+.[0-9]+.[0-9]+"
 
 jobs:
-  build:
-    uses: VeryGoodOpenSource/very_good_workflows/.github/workflows/flutter_pub_publish.yml@v1
+  publish:
+    permissions:
+      id-token: write # Required to request the OIDC token.
+    uses: dart-lang/setup-dart/.github/workflows/publish.yml@v1

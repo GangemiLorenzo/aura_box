@@ -30,3 +30,17 @@ jobs:
   build:
     uses: VeryGoodOpenSource/very_good_workflows/.github/workflows/flutter_package.yml@v1
 
+  # Keep the Flutter version equal to the lower bound in pubspec.yaml. Lint rules
+  # differ between versions, so only the build job above treats them as errors.
+  minimum-flutter:
+    name: minimum Flutter version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.44.0"
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test

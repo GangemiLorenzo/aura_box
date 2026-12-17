@@ -9,5 +9,8 @@ pubspec.lock
 coverage/
 .playwright-mcp/
 
+# macOS
+.DS_Store
+
 # Not part of the published package
 journal/

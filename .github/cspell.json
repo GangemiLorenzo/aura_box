@@ -24,7 +24,11 @@
     "Gangemi",
     "Impeller",
     "lerp",
-    "Skia"
+    "oklab",
+    "Skia",
+    "skwasm",
+    "srgb",
+    "Superellipse"
   ],
   "ignorePaths": [
     "journal/**"

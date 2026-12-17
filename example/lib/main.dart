@@ -1,7 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:aura_box/aura_box.dart';
 import 'package:material_ui/material_ui.dart';
-
-import 'presets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -11,6 +11,14 @@ Future<void> main() async {
 }
 
 const _radius = BorderRadius.all(Radius.circular(24));
+
+const _presets = [
+  ('Violet', AuraPresets.violet),
+  ('Mint', AuraPresets.mint),
+  ('Sunset', AuraPresets.sunset),
+  ('Ember', AuraPresets.ember),
+  ('Rose', AuraPresets.rose),
+];
 
 class ExampleApp extends StatefulWidget {
   const ExampleApp({super.key});
@@ -62,7 +70,11 @@ class HomePage extends StatelessWidget {
           padding: const EdgeInsets.all(24),
           children: const [
             HeroSection(),
-            Section('Presets', 'A box and a list of spots.', PresetsSection()),
+            Section(
+              'Presets',
+              'AuraPresets: ready-made lists of spots, sized relative to the box.',
+              PresetsSection(),
+            ),
             Section(
               'Implicit animation',
               'AnimatedAuraBox animates between two lists of spots. Tap it.',
@@ -70,12 +82,12 @@ class HomePage extends StatelessWidget {
             ),
             Section(
               'Decoration',
-              'AuraDecoration works in any Container. Tap it.',
+              'An AnimatedContainer with an AuraDecoration. Tap it.',
               DecorationSection(),
             ),
             Section(
               'Playground',
-              'Blur, grain and drift, live.',
+              'Every option of a spot and of the box, live.',
               PlaygroundSection(),
             ),
           ],
@@ -139,7 +151,7 @@ class HeroSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AuraBox(
-      spots: presets.first.spots,
+      spots: AuraPresets.violet,
       decoration: const BoxDecoration(borderRadius: _radius),
       grain: 0.08,
       drift: const AuraDrift(amplitude: 0.35),
@@ -161,14 +173,15 @@ class PresetsSection extends StatelessWidget {
       crossAxisSpacing: 16,
       childAspectRatio: 0.85,
       children: [
-        for (final preset in presets)
+        for (final (name, spots) in _presets)
           AuraBox(
-            spots: preset.spots,
-            decoration: BoxDecoration(
-              color: preset.background,
+            spots: spots,
+            decoration: const BoxDecoration(
+              // No preset covers its box completely.
+              color: Colors.white,
               borderRadius: _radius,
             ),
-            child: Label(preset.name),
+            child: Label(name),
           ),
       ],
     );
@@ -187,15 +200,15 @@ class _AnimatedSectionState extends State<AnimatedSection> {
 
   @override
   Widget build(BuildContext context) {
-    final preset = presets[_index];
+    final (name, spots) = _presets[_index];
     return GestureDetector(
-      onTap: () => setState(() => _index = (_index + 1) % presets.length),
+      onTap: () => setState(() => _index = (_index + 1) % _presets.length),
       child: AnimatedAuraBox(
         duration: const Duration(milliseconds: 900),
         curve: Curves.easeInOutCubic,
-        spots: preset.spots,
+        spots: spots,
         decoration: const BoxDecoration(borderRadius: _radius),
-        child: SizedBox(height: 240, child: Label(preset.name, size: 32)),
+        child: SizedBox(height: 240, child: Label(name, size: 32)),
       ),
     );
   }
@@ -223,8 +236,11 @@ class _DecorationSectionState extends State<DecorationSection> {
           width: _expanded ? 420 : 200,
           height: 200,
           decoration: AuraDecoration(
-            spots: presets[_expanded ? 2 : 4].spots,
-            borderRadius: BorderRadius.circular(_expanded ? 24 : 100),
+            spots: _expanded ? AuraPresets.sunset : AuraPresets.rose,
+            // The corners of iOS. Any other ShapeBorder works too.
+            shape: RoundedSuperellipseBorder(
+              borderRadius: BorderRadius.circular(_expanded ? 48 : 100),
+            ),
           ),
           child: Label(_expanded ? 'Sunset' : 'Rose'),
         ),
@@ -242,8 +258,25 @@ class PlaygroundSection extends StatefulWidget {
 
 class _PlaygroundSectionState extends State<PlaygroundSection> {
   double _blur = 40;
+  double _aspectRatio = 1;
+  double _degrees = 0;
   double _grain = 0.1;
+  bool _animateGrain = false;
   bool _drift = true;
+  AuraBlend _blend = AuraBlend.normal;
+  AuraColorMixing _colorMixing = AuraColorMixing.srgb;
+
+  AuraSpot _spot(Color color, double radius, Alignment alignment) {
+    return AuraSpot(
+      color: color,
+      radius: radius,
+      alignment: alignment,
+      blurRadius: _blur,
+      aspectRatio: _aspectRatio,
+      rotation: _degrees * math.pi / 180,
+      blend: _blend,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -251,62 +284,115 @@ class _PlaygroundSectionState extends State<PlaygroundSection> {
       children: [
         AuraBox(
           spots: [
-            AuraSpot(
-              color: Colors.cyan.shade400,
-              radius: 260,
-              alignment: const Alignment(-0.6, -0.4),
-              blurRadius: _blur,
-            ),
-            AuraSpot(
-              color: Colors.pinkAccent,
-              radius: 240,
-              alignment: const Alignment(0.6, 0.5),
-              blurRadius: _blur,
-            ),
-            AuraSpot(
-              color: Colors.amber,
-              radius: 160,
-              alignment: const Alignment(0.2, -0.8),
-              blurRadius: _blur,
-              stops: const [0.2, 1],
-            ),
+            _spot(Colors.cyan.shade400, 260, const Alignment(-0.6, -0.4)),
+            _spot(Colors.pinkAccent, 240, const Alignment(0.6, 0.5)),
+            _spot(Colors.amber, 160, const Alignment(0.2, -0.8)),
           ],
           decoration: const BoxDecoration(
             color: Color(0xFF14121F),
             borderRadius: _radius,
           ),
+          colorMixing: _colorMixing,
           grain: _grain,
+          animateGrain: _animateGrain,
           drift: _drift ? const AuraDrift() : null,
           child: const SizedBox(height: 280, width: double.infinity),
         ),
         const SizedBox(height: 8),
-        _Control(
-          label: 'Blur ${_blur.round()}',
-          child: Slider(
-            max: 150,
-            value: _blur,
-            onChanged: (value) => setState(() => _blur = value),
-          ),
+        _slider(
+          'Blur ${_blur.round()}',
+          (0, 150),
+          _blur,
+          (value) => _blur = value,
         ),
-        _Control(
-          label: 'Grain ${_grain.toStringAsFixed(2)}',
-          child: Slider(
-            max: 0.5,
-            value: _grain,
-            onChanged: (value) => setState(() => _grain = value),
-          ),
+        _slider(
+          'Aspect ratio ${_aspectRatio.toStringAsFixed(1)}',
+          (0.2, 5),
+          _aspectRatio,
+          (value) => _aspectRatio = value,
         ),
-        _Control(
-          label: 'Drift',
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: Switch(
-              value: _drift,
-              onChanged: (value) => setState(() => _drift = value),
-            ),
-          ),
+        _slider(
+          'Rotation ${_degrees.round()}°',
+          (0, 180),
+          _degrees,
+          (value) => _degrees = value,
+        ),
+        _slider(
+          'Grain ${_grain.toStringAsFixed(2)}',
+          (0, 0.5),
+          _grain,
+          (value) => _grain = value,
+        ),
+        _switch(
+          'Animated grain',
+          _animateGrain,
+          (value) => _animateGrain = value,
+        ),
+        _switch('Drift', _drift, (value) => _drift = value),
+        _choice('Blend', AuraBlend.values, _blend, (value) => _blend = value),
+        _choice(
+          'Color mixing',
+          AuraColorMixing.values,
+          _colorMixing,
+          (value) => _colorMixing = value,
         ),
       ],
+    );
+  }
+
+  Widget _slider(
+    String label,
+    (double, double) range,
+    double value,
+    ValueChanged<double> onChanged,
+  ) {
+    return _Control(
+      label: label,
+      child: Slider(
+        min: range.$1,
+        max: range.$2,
+        value: value,
+        onChanged: (value) => setState(() => onChanged(value)),
+      ),
+    );
+  }
+
+  Widget _switch(String label, bool value, ValueChanged<bool> onChanged) {
+    return _Control(
+      label: label,
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Switch(
+          value: value,
+          onChanged: (value) => setState(() => onChanged(value)),
+        ),
+      ),
+    );
+  }
+
+  Widget _choice<T extends Enum>(
+    String label,
+    List<T> values,
+    T selected,
+    ValueChanged<T> onChanged,
+  ) {
+    return _Control(
+      label: label,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final value in values)
+              ChoiceChip(
+                label: Text(value.name),
+                selected: value == selected,
+                onSelected: (_) => setState(() => onChanged(value)),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -321,7 +407,7 @@ class _Control extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        SizedBox(width: 96, child: Text(label)),
+        SizedBox(width: 120, child: Text(label)),
         Expanded(child: child),
       ],
     );

@@ -1,22 +1,32 @@
-import 'dart:ui' show lerpDouble;
+import 'dart:math' as math;
+import 'dart:ui' show clampDouble, lerpDouble;
 
+import 'package:aura_box/src/aura_color_mixing.dart';
 import 'package:aura_box/src/aura_spot.dart';
+import 'package:aura_box/src/rendering/aura_outline.dart';
 import 'package:aura_box/src/rendering/aura_program.dart';
 import 'package:aura_box/src/rendering/aura_renderer.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
-/// A [Decoration] that paints an aura: a list of blurred [AuraSpot]s over an
-/// optional background [color].
+/// A [Decoration] that paints an aura: a list of blurred [AuraSpot]s inside a
+/// [shape].
 ///
 /// Use it wherever a decoration is accepted, for example in a `DecoratedBox`
 /// or a `Container`. Two aura decorations interpolate smoothly, so an
 /// `AnimatedContainer` animates between them.
 ///
+/// It works like a [ShapeDecoration]. From back to front it paints the
+/// [shadows], the [color], the [gradient], the [spots], and the border, which
+/// is the side of the [shape].
+///
 /// ```dart
 /// DecoratedBox(
 ///   decoration: AuraDecoration(
-///     borderRadius: BorderRadius.circular(16),
+///     shape: RoundedRectangleBorder(
+///       borderRadius: BorderRadius.circular(16),
+///       side: const BorderSide(color: Color(0x33FFFFFF)),
+///     ),
 ///     spots: const [
 ///       AuraSpot(color: Color(0xFF2196F3), radius: 200, blurRadius: 40),
 ///     ],
@@ -27,32 +37,33 @@ import 'package:flutter/painting.dart';
 @immutable
 class AuraDecoration extends Decoration {
   /// Creates an aura decoration.
-  ///
-  /// The [borderRadius] must be `null` when the [shape] is
-  /// [BoxShape.circle].
   const AuraDecoration({
     required this.spots,
     this.color,
-    this.borderRadius,
-    this.shape = BoxShape.rectangle,
+    this.gradient,
+    this.shadows,
+    this.shape = const RoundedRectangleBorder(),
     this.grain = 0,
-  }) : assert(
-         shape != BoxShape.circle || borderRadius == null,
-         'A circle cannot have a border radius',
-       ),
-       assert(grain >= 0 && grain <= 1, 'The grain must be between 0 and 1');
+    this.colorMixing = AuraColorMixing.srgb,
+  }) : assert(grain >= 0 && grain <= 1, 'The grain must be between 0 and 1');
 
   /// The spots to paint, layered in list order.
   final List<AuraSpot> spots;
 
-  /// The color painted behind the spots.
+  /// The color painted behind the [gradient] and the spots.
   final Color? color;
 
-  /// Rounds the corners of the box. Only for [BoxShape.rectangle].
-  final BorderRadiusGeometry? borderRadius;
+  /// The gradient painted over the [color] and behind the spots.
+  final Gradient? gradient;
 
-  /// The shape of the painted area.
-  final BoxShape shape;
+  /// The shadows cast by the [shape].
+  final List<BoxShadow>? shadows;
+
+  /// The shape of the painted area, and its border.
+  ///
+  /// For example a [RoundedRectangleBorder], a [CircleBorder], or a
+  /// [RoundedSuperellipseBorder] for the corners of iOS.
+  final ShapeBorder shape;
 
   /// The strength of the film grain over the spots, from `0.0` (none) to
   /// `1.0`.
@@ -61,15 +72,28 @@ class AuraDecoration extends Decoration {
   /// is loading.
   final double grain;
 
-  /// Returns a copy of this decoration with the opacity of the spots and of
-  /// the [color] multiplied by [factor].
+  /// The color space in which the [spots] are mixed.
+  final AuraColorMixing colorMixing;
+
+  /// The space taken by the border of the [shape].
+  @override
+  EdgeInsetsGeometry get padding => shape.dimensions;
+
+  /// Returns a copy of this decoration with the opacity of the spots, of the
+  /// [color] and of the [gradient], and the size of the border and of the
+  /// [shadows], multiplied by [factor].
+  ///
+  /// A negative factor counts as zero.
   AuraDecoration scale(double factor) {
+    final positive = math.max<double>(0, factor);
     return AuraDecoration(
-      spots: [for (final spot in spots) spot.scale(factor)],
-      color: Color.lerp(null, color, factor),
-      borderRadius: BorderRadiusGeometry.lerp(null, borderRadius, factor),
-      shape: shape,
-      grain: grain * factor,
+      spots: [for (final spot in spots) spot.scale(positive)],
+      color: Color.lerp(null, color, positive),
+      gradient: gradient?.scale(positive),
+      shadows: BoxShadow.lerpList(null, shadows, positive),
+      shape: shape.scale(positive),
+      grain: math.min(1, grain * positive),
+      colorMixing: colorMixing,
     );
   }
 
@@ -100,7 +124,10 @@ class AuraDecoration extends Decoration {
 
   /// Linearly interpolates between two aura decorations.
   ///
-  /// The [shape] is not interpolated: it switches at the midpoint.
+  /// The [colorMixing] is not interpolated: it switches at the midpoint.
+  ///
+  /// The result is valid for any [t]. With a curve that overshoots only the
+  /// spots move past their target.
   static AuraDecoration? lerp(AuraDecoration? a, AuraDecoration? b, double t) {
     if (identical(a, b)) {
       return a;
@@ -117,40 +144,28 @@ class AuraDecoration extends Decoration {
     if (t == 1) {
       return b;
     }
-    final shape = t < 0.5 ? a.shape : b.shape;
+    // A shadow with a negative blur radius is an error, for example.
+    final inside = clampDouble(t, 0, 1);
     return AuraDecoration(
       spots: AuraSpot.lerpList(a.spots, b.spots, t),
-      color: Color.lerp(a.color, b.color, t),
-      borderRadius: shape == BoxShape.circle
-          ? null
-          : BorderRadiusGeometry.lerp(a.borderRadius, b.borderRadius, t),
-      shape: shape,
-      grain: lerpDouble(a.grain, b.grain, t)!,
+      color: Color.lerp(a.color, b.color, inside),
+      gradient: Gradient.lerp(a.gradient, b.gradient, inside),
+      shadows: BoxShadow.lerpList(a.shadows, b.shadows, inside),
+      shape: ShapeBorder.lerp(a.shape, b.shape, inside)!,
+      grain: lerpDouble(a.grain, b.grain, inside)!,
+      colorMixing: t < 0.5 ? a.colorMixing : b.colorMixing,
     );
   }
 
   @override
-  Path getClipPath(Rect rect, TextDirection textDirection) {
-    switch (shape) {
-      case BoxShape.circle:
-        return Path()..addOval(
-          Rect.fromCircle(center: rect.center, radius: rect.shortestSide / 2),
-        );
-      case BoxShape.rectangle:
-        final radius = borderRadius;
-        if (radius == null) {
-          return Path()..addRect(rect);
-        }
-        return Path()..addRRect(radius.resolve(textDirection).toRRect(rect));
-    }
-  }
+  Path getClipPath(Rect rect, TextDirection textDirection) =>
+      shape.getOuterPath(rect, textDirection: textDirection);
 
   @override
   bool hitTest(Size size, Offset position, {TextDirection? textDirection}) {
-    return getClipPath(
-      Offset.zero & size,
-      textDirection ?? TextDirection.ltr,
-    ).contains(position);
+    return shape
+        .getOuterPath(Offset.zero & size, textDirection: textDirection)
+        .contains(position);
   }
 
   @override
@@ -166,14 +181,23 @@ class AuraDecoration extends Decoration {
     return other is AuraDecoration &&
         listEquals(other.spots, spots) &&
         other.color == color &&
-        other.borderRadius == borderRadius &&
+        other.gradient == gradient &&
+        listEquals(other.shadows, shadows) &&
         other.shape == shape &&
-        other.grain == grain;
+        other.grain == grain &&
+        other.colorMixing == colorMixing;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(Object.hashAll(spots), color, borderRadius, shape, grain);
+  int get hashCode => Object.hash(
+    Object.hashAll(spots),
+    color,
+    gradient,
+    Object.hashAll(shadows ?? const []),
+    shape,
+    grain,
+    colorMixing,
+  );
 
   @override
   void debugFillProperties(DiagnosticPropertiesBuilder properties) {
@@ -182,14 +206,18 @@ class AuraDecoration extends Decoration {
       ..add(IterableProperty<AuraSpot>('spots', spots))
       ..add(ColorProperty('color', color, defaultValue: null))
       ..add(
-        DiagnosticsProperty<BorderRadiusGeometry>(
-          'borderRadius',
-          borderRadius,
-          defaultValue: null,
-        ),
+        DiagnosticsProperty<Gradient>('gradient', gradient, defaultValue: null),
       )
-      ..add(EnumProperty<BoxShape>('shape', shape))
-      ..add(DoubleProperty('grain', grain, defaultValue: 0.0));
+      ..add(IterableProperty<BoxShadow>('shadows', shadows, defaultValue: null))
+      ..add(DiagnosticsProperty<ShapeBorder>('shape', shape))
+      ..add(DoubleProperty('grain', grain, defaultValue: 0.0))
+      ..add(
+        EnumProperty<AuraColorMixing>(
+          'colorMixing',
+          colorMixing,
+          defaultValue: AuraColorMixing.srgb,
+        ),
+      );
   }
 }
 
@@ -208,34 +236,57 @@ class _AuraBoxPainter extends BoxPainter {
   void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
     final rect = offset & configuration.size!;
     final textDirection = configuration.textDirection;
-    final color = _decoration.color;
-    if (color != null) {
-      final paint = Paint()..color = color;
-      switch (_decoration.shape) {
-        case BoxShape.circle:
-          canvas.drawCircle(rect.center, rect.shortestSide / 2, paint);
-        case BoxShape.rectangle:
-          final radius = _decoration.borderRadius;
-          if (radius == null) {
-            canvas.drawRect(rect, paint);
-          } else {
-            canvas.drawRRect(
-              radius.resolve(textDirection).toRRect(rect),
-              paint,
-            );
-          }
+    final AuraDecoration(:shape, :color, :gradient, :shadows) = _decoration;
+
+    void fill(Rect rect, Paint paint) {
+      if (shape.preferPaintInterior) {
+        shape.paintInterior(canvas, rect, paint, textDirection: textDirection);
+      } else {
+        canvas.drawPath(
+          shape.getOuterPath(rect, textDirection: textDirection),
+          paint,
+        );
       }
     }
+
+    for (final shadow in shadows ?? const <BoxShadow>[]) {
+      fill(
+        rect.shift(shadow.offset).inflate(shadow.spreadRadius),
+        shadow.toPaint(),
+      );
+    }
+    final devicePixelRatio = configuration.devicePixelRatio ?? 1;
+    final inside = auraFillRect(
+      _decoration,
+      rect,
+      textDirection: textDirection,
+      devicePixelRatio: devicePixelRatio,
+    );
+    if (color != null) {
+      fill(inside, Paint()..color = color);
+    }
+    if (gradient != null) {
+      fill(
+        inside,
+        Paint()
+          ..shader = gradient.createShader(rect, textDirection: textDirection),
+      );
+    }
+    // Under the border, so nothing shows between the border and the spots.
     _renderer.paint(
       canvas,
       rect,
       spots: _decoration.spots,
-      shape: _decoration.shape,
-      borderRadius: _decoration.borderRadius,
+      outline: shape.getOuterPath(
+        inside.shift(-offset),
+        textDirection: textDirection,
+      ),
       grain: _decoration.grain,
-      devicePixelRatio: configuration.devicePixelRatio ?? 1,
+      colorMixing: _decoration.colorMixing,
+      devicePixelRatio: devicePixelRatio,
       textDirection: textDirection,
     );
+    shape.paint(canvas, rect, textDirection: textDirection);
   }
 
   @override

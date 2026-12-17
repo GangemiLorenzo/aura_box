@@ -8,17 +8,29 @@ import 'package:flutter_test/flutter_test.dart';
 
 /// Makes every aura use the gradient fallback: the shader never loads.
 void useFallback() {
-  AuraProgram.instance = AuraProgram(
-    loader: (key) async => throw Exception('No shader in this test'),
+  useProgram(
+    AuraProgram(
+      loader: (key) async => throw Exception('No shader in this test'),
+    ),
   );
 }
 
 /// Makes every aura use the real fragment shader, loaded before the test
 /// pumps its first frame.
 Future<void> useShader(WidgetTester tester) async {
-  AuraProgram.instance = AuraProgram();
+  useProgram(AuraProgram());
   await tester.runAsync(AuraProgram.instance.ensureLoaded);
   expect(AuraProgram.instance.program, isNotNull);
+}
+
+/// Makes every aura use [program] until the end of the test.
+void useProgram(AuraProgram program) {
+  final original = AuraProgram.instance;
+  AuraProgram.instance = program;
+  addTearDown(() {
+    AuraProgram.instance = original;
+    program.dispose();
+  });
 }
 
 /// The pixels of a rendered widget, stored premultiplied.
@@ -41,6 +53,12 @@ class Pixels {
     return Color.fromARGB(alpha, straight(0), straight(1), straight(2));
   }
 
+  /// The red, green and blue bytes as they are stored.
+  List<int> premultiplied(int x, int y) {
+    final offset = (y * width + x) * 4;
+    return [for (var i = 0; i < 3; i++) _data.getUint8(offset + i)];
+  }
+
   /// The mean absolute difference per premultiplied channel against
   /// [other], 0 to 255.
   double difference(Pixels other) {
@@ -51,6 +69,21 @@ class Pixels {
       total += (_data.getUint8(i) - other._data.getUint8(i)).abs();
     }
     return total / _data.lengthInBytes;
+  }
+
+  /// The largest difference of a premultiplied channel against [other], 0 to
+  /// 255.
+  int maxDifference(Pixels other) {
+    expect(other.width, width);
+    expect(other.height, height);
+    var largest = 0;
+    for (var i = 0; i < _data.lengthInBytes; i++) {
+      final difference = (_data.getUint8(i) - other._data.getUint8(i)).abs();
+      if (difference > largest) {
+        largest = difference;
+      }
+    }
+    return largest;
   }
 }
 
