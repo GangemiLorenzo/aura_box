@@ -9,3 +9,6 @@ pubspec.lock
 .git
 coverage/
 .playwright-mcp/
+
+# macOS
+.DS_Store
