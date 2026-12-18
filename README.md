@@ -498,6 +498,11 @@ cd example
 flutter run
 ```
 
+## Articles
+
+- [Blurred gradients in Flutter with a shader](https://lorenzogangemi.com/blog/flutter-blurred-gradient-shader/): how the blur works, with a small shader you can copy.
+- [I let AI rewrite my Flutter package](https://lorenzogangemi.com/blog/ai-rewrite-flutter-package/): the story of version 2.
+
 ---
 
 Made by [Lorenzo Gangemi](https://lorenzogangemi.com)
